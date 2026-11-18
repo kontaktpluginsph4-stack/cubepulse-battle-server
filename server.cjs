@@ -3,6 +3,7 @@
 // they are cleared whenever the server restarts or goes to sleep.
 
 const http = require("http");
+const crypto = require("crypto");
 
 const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS = 20;
@@ -211,6 +212,27 @@ function getMember(source) {
   }
   player.lastSeen = Date.now();
   return { room, player };
+}
+
+// ---------- voice call (LiveKit) ----------
+// Players in the same room join one LiveKit voice room. This server only hands out short-lived join tokens;
+// the audio itself goes through LiveKit. Set these 3 environment variables on Render:
+//   LIVEKIT_URL         e.g. wss://your-project.livekit.cloud
+//   LIVEKIT_API_KEY
+//   LIVEKIT_API_SECRET
+// Without them /api/voice/token answers 503 and the battle screen just shows "voice not set up".
+const VOICE_TOKEN_TTL_S = 3 * 60 * 60;
+
+function b64url(input) {
+  return Buffer.from(input).toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+}
+
+function signVoiceToken(claims, secret) {
+  const head = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const payload = b64url(JSON.stringify(claims));
+  const sig = crypto.createHmac("sha256", secret).update(`${head}.${payload}`).digest("base64")
+    .replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+  return `${head}.${payload}.${sig}`;
 }
 
 // ---------- routes ----------
@@ -427,6 +449,25 @@ const routes = {
     room.kicked.set(body.targetId, Date.now() + KICK_MEMORY_MS);
     removePlayer(room, body.targetId);
     return publicRoom(room, { chatSince: Number(body.chatSince) || 0, reactSince: Number(body.reactSince) || room.reactSeq });
+  },
+
+  // Voice call: a join token for this room's LiveKit voice room (only for players who are in the room).
+  "POST /api/voice/token": (body) => {
+    const { room, player } = getMember(body);
+    const url = process.env.LIVEKIT_URL;
+    const key = process.env.LIVEKIT_API_KEY;
+    const secret = process.env.LIVEKIT_API_SECRET;
+    if (!url || !key || !secret) throw new HttpError(503, "Voice chat is not set up on the server yet.", "VOICE_NOT_CONFIGURED");
+    const now = Math.floor(Date.now() / 1000);
+    const token = signVoiceToken({
+      iss: key,
+      sub: player.id,
+      name: player.username,
+      nbf: now - 10,
+      exp: now + VOICE_TOKEN_TTL_S,
+      video: { room: `cubepulse-${room.id}`, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: false },
+    }, secret);
+    return { token, url };
   },
 
   "POST /api/rooms/leave": (body) => {
