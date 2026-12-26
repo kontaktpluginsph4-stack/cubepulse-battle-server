@@ -73,6 +73,9 @@ function publicRoom(room, opts = {}) {
   return {
     id: room.id,
     hostId: room.hostId,
+    title: room.title,
+    sub: room.sub,
+    isPublic: room.isPublic,
     maxPlayers: MAX_PLAYERS,
     phase: room.phase,
     round: room.round,
@@ -243,6 +246,9 @@ const routes = {
     const room = {
       id: makeCode(),
       hostId: body.playerId,
+      title: String(body.title || "").trim().slice(0, 30) || `${cleanName(body.username)}'s room`,
+      sub: ["ANY", "SUB-60", "SUB-30", "SUB-20", "SUB-15", "SUB-10"].includes(body.sub) ? body.sub : "ANY",
+      isPublic: body.isPublic === true,
       phase: "lobby",
       round: 0,
       scramble: null,
@@ -262,6 +268,17 @@ const routes = {
     return publicRoom(room, { chatSince: 0 });
   },
 
+  "GET /api/rooms/public": () => {
+    const now = Date.now();
+    const list = [];
+    for (const room of rooms.values()) {
+      if (!room.isPublic) continue;
+      const online = room.players.filter((p) => now - p.lastSeen <= OFFLINE_AFTER_MS).length;
+      if (online) list.push({ id: room.id, title: room.title, sub: room.sub, players: room.players.length, max: MAX_PLAYERS });
+    }
+    return { rooms: list.sort((a, b) => b.players - a.players).slice(0, 30) };
+  },
+
   "POST /api/rooms/join": (body) => {
     if (!body.playerId) throw new HttpError(400, "playerId is required.");
     kickedPlayers.delete(body.playerId);
@@ -277,6 +294,8 @@ const routes = {
       return joinedView(room, body.playerId, { chatSince: Number(body.chatSince) || 0, reactSince: Number(body.reactSince) || room.reactSeq });
     }
     if (room.players.length >= MAX_PLAYERS) throw new HttpError(409, `Room is full (${MAX_PLAYERS}/${MAX_PLAYERS}).`);
+
+    if (room.isPublic) room.approved.add(body.playerId); // public rooms need no approval
 
     // New people must be approved by the host first (people who were already let in once come straight back).
     if (!room.approved.has(body.playerId)) {
